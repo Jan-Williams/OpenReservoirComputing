@@ -374,6 +374,85 @@ trained_model, res_states = train_RCForecaster(
 )
 ```
 
+### Training at Scale: Streaming Solves
+
+`train_RCForecaster` and `train_RCController` store the full sequence of reservoir
+states, of shape `(seq_len, chunks, res_dim)`, before solving the ridge regression.
+For long training sets or many large parallel reservoirs (e.g. global weather models
+with thousands of regions) that array does not fit in memory.
+
+Ridge regression only needs the Gram matrices `RᵀR` and `RᵀY`, which are sums over
+time steps. The streaming trainers force the reservoir `block_size` steps at a time,
+add each block to `RᵀR` and `RᵀY`, discard the block's states, and solve once at the
+end. They fit the same readout as the non-streaming trainers, up to floating point.
+
+```python
+from orc.forecaster import train_RCForecaster_streaming
+
+model, final_state = train_RCForecaster_streaming(
+    model,
+    train_seq,
+    spinup=100,
+    beta=1e-7,
+    block_size=1000,  # time steps forced per block
+    batch_size=10,    # parallel reservoirs per Cholesky solve
+)
+U_pred = model.forecast(fcast_len=1000, res_state=final_state)
+```
+
+`train_RCController_streaming` is the controller counterpart.
+
+Differences from the non-streaming trainers:
+
+- They return the **final reservoir state** instead of the whole state sequence.
+  `final_state` equals `R[-1]` from `train_RCForecaster`.
+- Peak memory is about `block_size × chunks × res_dim` for states, plus
+  `chunks × res_dim²` for `RᵀR`, independent of `seq_len`.
+- Continuous-time models (`CESNForecaster`, `CRCForecasterBase`) are not supported yet.
+- Custom models work as long as `model.force(seq, state)[-1]` is the state from which
+  forcing continues, and the readout's `prepare_train` and `prepare_target` act on each
+  time step independently. Both hold for all built-in models and readouts.
+
+For small problems the non-streaming trainers remain the default: they are simpler,
+often faster, and cheaper to differentiate through.
+
+#### Data that does not fit on the device
+
+If the training data itself is too large for device memory, accumulate the statistics
+segment by segment from host memory (e.g. a NumPy memmap), carrying the reservoir state
+from one segment to the next:
+
+```python
+import numpy as np
+from orc.forecaster import accumulate_RCForecaster
+from orc.utils.regressions import fit_readout_from_stats
+
+data = np.load("train.npy", mmap_mode="r")  # (seq_len, data_dim), on disk
+x, y = data[:-1], data[1:]                  # inputs and one-step-ahead targets
+segment, spinup = 50_000, 100
+
+stats, state = None, None
+for start in range(0, x.shape[0], segment):
+    stop = min(start + segment, x.shape[0])
+    stats, state = accumulate_RCForecaster(
+        model,
+        np.asarray(x[start:stop]),
+        np.asarray(y[start:stop]),
+        stats=stats,
+        res_state=state,
+        spinup=spinup if start == 0 else 0,
+        block_size=1000,
+    )
+model = fit_readout_from_stats(model, stats, beta=1e-7)
+
+# `state` is the state after x[-1]; advance once more on y[-1] to forecast from it.
+final_state = model.force(np.asarray(y[-1:]), state)[-1]
+```
+
+Each distinct segment length (and spinup) compiles once, so keep segments the same
+length apart from the last. The statistics are a `RidgeStats` pytree. Statistics accumulated on separate parts of
+the data (for example on different devices or trajectories) combine with `+`.
+
 ## Model Methods
 
 All models inherit standard methods from the base classes `RCForecasterBase` and `CRCForecasterBase`:
@@ -449,6 +528,7 @@ The unified `train_RCForecaster` function delegates shape handling to the readou
 - Use `jnp.float64` for numerical precision (default)
 - Enable `use_sparse_eigs=True` for large reservoirs (default)
 - Use `batch_size` parameter for memory-constrained training with parallel reservoirs
+- Use `train_RCForecaster_streaming` / `train_RCController_streaming` when the reservoir state sequence does not fit in memory
 - Consider `chunks > 1` for high-dimensional systems to reduce the required reservoir size
 
 For detailed API documentation, see the [Forecaster API Reference](../api/forecaster.md).

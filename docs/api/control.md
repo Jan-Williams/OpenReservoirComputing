@@ -25,6 +25,16 @@ The `orc.control` subpackage provides reservoir computing models for dynamical s
       show_root_heading: true
       show_source: true
 
+::: orc.control.train.train_RCController_streaming
+    options:
+      show_root_heading: true
+      show_source: true
+
+::: orc.control.train.accumulate_RCController
+    options:
+      show_root_heading: true
+      show_source: true
+
 ::: orc.control.train.train_ESNController
     options:
       show_root_heading: true
