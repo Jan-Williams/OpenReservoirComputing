@@ -95,6 +95,7 @@ docs_dir: docs
 site_dir: site
 exclude_docs: |
   examples/benchmark_combined.py
+  examples/benchmark_streaming.py
 
 nav:
   - Home: index.md
@@ -116,6 +117,7 @@ nav:
       - Control: examples/control.ipynb
       - Data Library: examples/data_library.ipynb
       - Kuramoto-Sivashinsky: examples/ks.ipynb
+      - Streaming Training: examples/streaming.ipynb
       - JAX JIT Compatibility: examples/jit_compatibility.ipynb
   - API Reference:
       - Forecaster: api/forecaster.md
