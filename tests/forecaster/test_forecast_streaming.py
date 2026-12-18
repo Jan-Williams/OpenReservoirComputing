@@ -14,6 +14,8 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from helpers import assert_same_fit, forced_states
+
 import orc
 import orc.data
 from orc.utils.regressions import fit_readout_from_stats
@@ -38,7 +40,8 @@ def assert_equivalent(
         **kwargs,
     )
     assert out.readout.wout.shape == ref.readout.wout.shape
-    assert jnp.allclose(out.readout.wout, ref.readout.wout, rtol=1e-5, atol=1e-6)
+    spinup = kwargs.get("spinup", 0)
+    assert_same_fit(out, ref, R[:, spinup:] if multi_sequence else R[spinup:])
     expected_final = R[:, -1] if multi_sequence else R[-1]
     assert final.shape == expected_final.shape
     assert jnp.allclose(final, expected_final, rtol=1e-12, atol=1e-12)
@@ -106,7 +109,7 @@ def test_batch_size(lorenz, sines):
     out_batched, _ = orc.forecaster.train_RCForecaster_streaming(
         model, sines, beta=BETA, block_size=50, batch_size=3
     )
-    assert jnp.allclose(out_full.readout.wout, out_batched.readout.wout, rtol=1e-12)
+    assert_same_fit(out_full, out_batched, forced_states(model, sines))
 
 
 ##################### MODEL / READOUT COVERAGE #####################
@@ -199,7 +202,7 @@ def test_multi_seq_n1_matches_single(esn, lorenz):
     multi, r_multi = orc.forecaster.train_RCForecaster_streaming(
         esn, lorenz[None], spinup=20, beta=BETA, block_size=32, multi_sequence=True
     )
-    assert jnp.allclose(single.readout.wout, multi.readout.wout, rtol=1e-10)
+    assert_same_fit(single, multi, forced_states(esn, lorenz)[20:])
     assert jnp.allclose(r_single, r_multi[0])
 
 
@@ -242,7 +245,7 @@ def test_accumulate_host_splits(esn, lorenz, splits):
             block_size=16,
         )
     model = fit_readout_from_stats(esn, stats, beta=BETA)
-    assert jnp.allclose(model.readout.wout, ref.readout.wout, rtol=1e-6, atol=1e-7)
+    assert_same_fit(model, ref, forced_states(esn, lorenz)[spinup:])
 
     # state after x[-1] advanced on y[-1] is the forecasting state
     _, R = orc.forecaster.train_RCForecaster(esn, lorenz, beta=BETA)
@@ -282,7 +285,7 @@ def test_jax_jit(esn, lorenz):
     out, r = orc.forecaster.train_RCForecaster_streaming(
         esn, lorenz, spinup=10, beta=BETA, block_size=32
     )
-    assert jnp.allclose(out_jit.readout.wout, out.readout.wout, rtol=1e-10)
+    assert_same_fit(out_jit, out, forced_states(esn, lorenz)[10:])
     assert jnp.allclose(r_jit, r)
 
 
@@ -297,7 +300,8 @@ def test_filter_jit_multi_seq(esn, lorenz_segments):
     out, _ = orc.forecaster.train_RCForecaster_streaming(
         esn, lorenz_segments, spinup=10, beta=BETA, block_size=32, multi_sequence=True
     )
-    assert jnp.allclose(out_jit.readout.wout, out.readout.wout, rtol=1e-10)
+    states = forced_states(esn, lorenz_segments, multi_sequence=True)[:, 10:]
+    assert_same_fit(out_jit, out, states)
 
 
 def test_grad_through_streaming_fit(lorenz):

@@ -7,6 +7,8 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from helpers import assert_same_fit, forced_states
+
 import orc
 import orc.control
 import orc.data
@@ -61,7 +63,8 @@ def assert_equivalent(
         block_size=block_size,
         **kwargs,
     )
-    assert jnp.allclose(out.readout.wout, ref.readout.wout, rtol=1e-5, atol=1e-6)
+    spinup = kwargs.get("spinup", 0)
+    assert_same_fit(out, ref, R[:, spinup:] if multi_sequence else R[spinup:])
     expected = R[:, -1] if multi_sequence else R[-1]
     assert jnp.allclose(final, expected, rtol=1e-12, atol=1e-12)
 
@@ -127,7 +130,7 @@ def test_accumulate_host_splits(controller, segments):
             block_size=16,
         )
     model = fit_readout_from_stats(controller, stats, beta=BETA)
-    assert jnp.allclose(model.readout.wout, ref.readout.wout, rtol=1e-6, atol=1e-7)
+    assert_same_fit(model, ref, forced_states(controller, states[0], controls[0])[10:])
 
 
 def test_validation(controller, segments):
@@ -162,5 +165,6 @@ def test_jax_jit(controller, segments):
     out, r = orc.control.train_RCController_streaming(
         controller, states, controls, spinup=10, block_size=32, multi_sequence=True
     )
-    assert jnp.allclose(out_jit.readout.wout, out.readout.wout, rtol=1e-10)
+    forced = forced_states(controller, states, controls, multi_sequence=True)
+    assert_same_fit(out_jit, out, forced[:, 10:])
     assert jnp.allclose(r_jit, r)

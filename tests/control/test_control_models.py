@@ -6,6 +6,8 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from helpers import assert_same_fit, with_readout_weights
+
 import orc
 import orc.control
 import orc.data
@@ -402,12 +404,12 @@ def test_multi_seq_controller_n1_matches_single_seq(lorenz_controller_segments):
 
     ctrl = orc.control.ESNController(data_dim=3, control_dim=2, res_dim=200, seed=0)
 
-    ctrl_single, _ = orc.control.train_RCController(ctrl, U, C, spinup=20)
+    ctrl_single, R_single = orc.control.train_RCController(ctrl, U, C, spinup=20)
     ctrl_multi, _ = orc.control.train_RCController(
         ctrl, U[None], C[None], spinup=20, multi_sequence=True
     )
 
-    assert jnp.allclose(ctrl_single.readout.wout, ctrl_multi.readout.wout)
+    assert_same_fit(ctrl_single, ctrl_multi, R_single[20:])
 
 
 def test_multi_seq_controller_n1_explicit_target(lorenz_controller_segments):
@@ -418,7 +420,7 @@ def test_multi_seq_controller_n1_explicit_target(lorenz_controller_segments):
 
     ctrl = orc.control.ESNController(data_dim=3, control_dim=2, res_dim=200, seed=0)
 
-    ctrl_single, _ = orc.control.train_RCController(
+    ctrl_single, R_single = orc.control.train_RCController(
         ctrl, train, ctrl_in, target_seq=target, spinup=20
     )
     ctrl_multi, _ = orc.control.train_RCController(
@@ -430,7 +432,7 @@ def test_multi_seq_controller_n1_explicit_target(lorenz_controller_segments):
         multi_sequence=True,
     )
 
-    assert jnp.allclose(ctrl_single.readout.wout, ctrl_multi.readout.wout)
+    assert_same_fit(ctrl_single, ctrl_multi, R_single[20:])
 
 
 def test_multi_seq_controller_equiv_manual_concat(lorenz_controller_segments):
@@ -442,7 +444,7 @@ def test_multi_seq_controller_equiv_manual_concat(lorenz_controller_segments):
     beta = 1e-6
     ctrl = orc.control.ESNController(data_dim=3, control_dim=2, res_dim=200, seed=0)
 
-    ctrl_multi, _ = orc.control.train_RCController(
+    ctrl_multi, R_multi = orc.control.train_RCController(
         ctrl, state_segs, control_segs, spinup=spinup, beta=beta, multi_sequence=True
     )
 
@@ -465,7 +467,8 @@ def test_multi_seq_controller_equiv_manual_concat(lorenz_controller_segments):
         ]
     )
 
-    assert jnp.allclose(cmat, ctrl_multi.readout.wout, atol=1e-2)
+    ctrl_manual = with_readout_weights(ctrl, cmat)
+    assert_same_fit(ctrl_multi, ctrl_manual, R_multi[:, spinup:])
 
 
 def test_multi_seq_controller_tot_res_seq_shape(lorenz_controller_segments):
@@ -514,13 +517,13 @@ def test_multi_seq_controller_jax_jit_compatible(lorenz_controller_segments):
             model, train_seq, ctrl_seq, spinup=20, beta=1e-6, multi_sequence=True
         )
 
-    ctrl_ref, _ = train_fn(ctrl, state_segs, control_segs)
+    ctrl_ref, R_ref = train_fn(ctrl, state_segs, control_segs)
 
     ctrl_jit, _ = jax.jit(train_fn)(ctrl, state_segs, control_segs)
-    assert jnp.allclose(ctrl_jit.readout.wout, ctrl_ref.readout.wout)
+    assert_same_fit(ctrl_jit, ctrl_ref, R_ref[:, 20:])
 
     ctrl_fjit, _ = eqx.filter_jit(train_fn)(ctrl, state_segs, control_segs)
-    assert jnp.allclose(ctrl_fjit.readout.wout, ctrl_ref.readout.wout)
+    assert_same_fit(ctrl_fjit, ctrl_ref, R_ref[:, 20:])
 
 
 ##################### JAX TRANSFORM & AD TESTS #####################

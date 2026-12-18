@@ -97,6 +97,7 @@ only-include = [
 
 [tool.pytest.ini_options]
 testpaths = "tests"
+pythonpath = ["tests"]  # for tests/helpers.py
 addopts = "--ignore=scripts --ignore=docs"
 env = ["MPLBACKEND=Agg"]
 
