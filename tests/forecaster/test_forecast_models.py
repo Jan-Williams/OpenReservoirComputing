@@ -8,6 +8,8 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from helpers import assert_same_fit, with_readout_weights
+
 import orc
 import orc.data
 
@@ -382,7 +384,7 @@ def test_esn_batched_vmap_equivalence(dummy_problem_params):
     tol = 1e-5 if jax.extend.backend.get_backend().platform == "gpu" else 1e-12
 
     # Results should be identical
-    assert jnp.allclose(esn_unbatched.readout.wout, esn_batched.readout.wout, atol=tol)
+    assert_same_fit(esn_unbatched, esn_batched, R_unbatched)
     assert jnp.allclose(R_unbatched, R_batched, atol=tol)
 
 
@@ -411,9 +413,7 @@ def test_cesn_batched_vmap_equivalence(dummy_problem_params):
     tol = 1e-5 if jax.extend.backend.get_backend().platform == "gpu" else 1e-12
 
     # Results should be identical
-    assert jnp.allclose(
-        cesn_unbatched.readout.wout, cesn_batched.readout.wout, atol=tol
-    )
+    assert_same_fit(cesn_unbatched, cesn_batched, R_unbatched)
     assert jnp.allclose(R_unbatched, R_batched, atol=tol)
 
 
@@ -641,7 +641,7 @@ def test_train_rcforecaster_jax_jit_defaults():
     esn_jit, R_jit = jax.jit(orc.forecaster.train_RCForecaster)(esn, U_train)
     esn_ref, R_ref = orc.forecaster.train_RCForecaster(esn, U_train)
 
-    assert jnp.allclose(esn_jit.readout.wout, esn_ref.readout.wout)
+    assert_same_fit(esn_jit, esn_ref, R_ref)
     assert jnp.allclose(R_jit, R_ref)
 
 
@@ -786,12 +786,12 @@ def test_multi_seq_n1_matches_single_seq(lorenz_segments):
     U = lorenz_segments[0]  # (300, 3)
     esn = orc.forecaster.ESNForecaster(data_dim=3, res_dim=200, seed=0)
 
-    esn_single, _ = orc.forecaster.train_RCForecaster(esn, U, spinup=20)
+    esn_single, R_single = orc.forecaster.train_RCForecaster(esn, U, spinup=20)
     esn_multi, _ = orc.forecaster.train_RCForecaster(
         esn, U[None], spinup=20, multi_sequence=True
     )
 
-    assert jnp.allclose(esn_single.readout.wout, esn_multi.readout.wout)
+    assert_same_fit(esn_single, esn_multi, R_single[20:])
 
 
 def test_multi_seq_n1_explicit_target(lorenz_segments):
@@ -800,26 +800,26 @@ def test_multi_seq_n1_explicit_target(lorenz_segments):
     train, target = U[:250], U[1:251]
     esn = orc.forecaster.ESNForecaster(data_dim=3, res_dim=200, seed=0)
 
-    esn_single, _ = orc.forecaster.train_RCForecaster(
+    esn_single, R_single = orc.forecaster.train_RCForecaster(
         esn, train, target_seq=target, spinup=20
     )
     esn_multi, _ = orc.forecaster.train_RCForecaster(
         esn, train[None], target_seq=target[None], spinup=20, multi_sequence=True
     )
 
-    assert jnp.allclose(esn_single.readout.wout, esn_multi.readout.wout)
+    assert_same_fit(esn_single, esn_multi, R_single[20:])
 
 
 def test_multi_seq_equiv_manual_concat(lorenz_segments):
     """Multi-sequence ESN training matches per-trajectory training."""
-    from orc.utils.regressions import _solve_all_ridge_reg
+    from orc.utils.regressions import ridge_regression
 
     segs = lorenz_segments  # (3, 300, 3)
     spinup = 20
     beta = 1e-6
     esn = orc.forecaster.ESNForecaster(data_dim=3, res_dim=200, seed=0)
 
-    esn_multi, _ = orc.forecaster.train_RCForecaster(
+    esn_multi, R_multi = orc.forecaster.train_RCForecaster(
         esn, segs, spinup=spinup, beta=beta, multi_sequence=True
     )
 
@@ -833,13 +833,17 @@ def test_multi_seq_equiv_manual_concat(lorenz_segments):
         res_parts.append(esn.readout.prepare_train(res)[spinup:])
         target_parts.append(esn.readout.prepare_target(target)[spinup:])
 
-    cmat = _solve_all_ridge_reg(
-        jnp.concatenate(res_parts, axis=0),
-        jnp.concatenate(target_parts, axis=0),
-        beta,
+    feats = jnp.concatenate(res_parts, axis=0)
+    targets = jnp.concatenate(target_parts, axis=0)
+    cmat = jnp.stack(
+        [
+            ridge_regression(feats[:, c], targets[:, c], beta)
+            for c in range(feats.shape[1])
+        ]
     )
 
-    assert jnp.allclose(esn_multi.readout.wout, cmat, atol=1e-2)
+    esn_manual = with_readout_weights(esn, cmat)
+    assert_same_fit(esn_multi, esn_manual, R_multi[:, spinup:])
 
 
 def test_multi_seq_tot_res_seq_shape(lorenz_segments):
@@ -869,17 +873,17 @@ def test_multi_seq_par_esn_n1_matches_single(lorenz_segments):
     chunks = 3
     esn = orc.forecaster.ESNForecaster(data_dim=3, res_dim=200, seed=0, chunks=chunks)
 
-    esn_single, _ = orc.forecaster.train_RCForecaster(esn, U, spinup=20)
+    esn_single, R_single = orc.forecaster.train_RCForecaster(esn, U, spinup=20)
     esn_multi, _ = orc.forecaster.train_RCForecaster(
         esn, U[None], spinup=20, multi_sequence=True
     )
 
-    assert jnp.allclose(esn_single.readout.wout, esn_multi.readout.wout)
+    assert_same_fit(esn_single, esn_multi, R_single[20:])
 
 
 def test_multi_seq_par_esn_equiv_manual_concat(lorenz_segments):
     """Multi-sequence parallel ESN training matches per-trajectory training."""
-    from orc.utils.regressions import _solve_all_ridge_reg
+    from orc.utils.regressions import ridge_regression
 
     segs = lorenz_segments
     chunks = 3
@@ -887,7 +891,7 @@ def test_multi_seq_par_esn_equiv_manual_concat(lorenz_segments):
     beta = 1e-6
     esn = orc.forecaster.ESNForecaster(data_dim=3, res_dim=200, seed=0, chunks=chunks)
 
-    esn_multi, _ = orc.forecaster.train_RCForecaster(
+    esn_multi, R_multi = orc.forecaster.train_RCForecaster(
         esn, segs, spinup=spinup, beta=beta, multi_sequence=True
     )
 
@@ -901,13 +905,17 @@ def test_multi_seq_par_esn_equiv_manual_concat(lorenz_segments):
         res_parts.append(esn.readout.prepare_train(res)[spinup:])
         target_parts.append(esn.readout.prepare_target(target)[spinup:])
 
-    cmat = _solve_all_ridge_reg(
-        jnp.concatenate(res_parts, axis=0),
-        jnp.concatenate(target_parts, axis=0),
-        beta,
+    feats = jnp.concatenate(res_parts, axis=0)
+    targets = jnp.concatenate(target_parts, axis=0)
+    cmat = jnp.stack(
+        [
+            ridge_regression(feats[:, c], targets[:, c], beta)
+            for c in range(feats.shape[1])
+        ]
     )
 
-    assert jnp.allclose(esn_multi.readout.wout, cmat)
+    esn_manual = with_readout_weights(esn, cmat)
+    assert_same_fit(esn_multi, esn_manual, R_multi[:, spinup:])
 
 
 def test_multi_seq_cesn_n1_matches_single(lorenz_segments):
@@ -924,12 +932,12 @@ def test_multi_seq_cesn_n1_matches_single(lorenz_segments):
         stepsize_controller=diffrax.ConstantStepSize(),
     )
 
-    cesn_single, _ = orc.forecaster.train_RCForecaster(cesn, U, spinup=10, ts=ts)
+    cesn_single, R_single = orc.forecaster.train_RCForecaster(cesn, U, spinup=10, ts=ts)
     cesn_multi, _ = orc.forecaster.train_RCForecaster(
         cesn, U[None], spinup=10, ts=ts[None], multi_sequence=True
     )
 
-    assert jnp.allclose(cesn_single.readout.wout, cesn_multi.readout.wout)
+    assert_same_fit(cesn_single, cesn_multi, R_single[10:])
 
 
 def test_train_cesn_multi_seq_ts_shape_error(lorenz_segments):
@@ -960,9 +968,9 @@ def test_multi_seq_jax_jit_compatible(lorenz_segments):
         )
 
     esn_jit, _ = jax.jit(train_fn)(esn, segs)
-    esn_ref, _ = train_fn(esn, segs)
+    esn_ref, R_ref = train_fn(esn, segs)
 
-    assert jnp.allclose(esn_jit.readout.wout, esn_ref.readout.wout)
+    assert_same_fit(esn_jit, esn_ref, R_ref[:, 20:])
 
 
 def test_multi_seq_filter_jit_compatible(lorenz_segments):
@@ -977,11 +985,11 @@ def test_multi_seq_filter_jit_compatible(lorenz_segments):
         )
 
     esn_jit, _ = train_fn(esn, segs)
-    esn_ref, _ = orc.forecaster.train_RCForecaster(
+    esn_ref, R_ref = orc.forecaster.train_RCForecaster(
         esn, segs, spinup=20, beta=1e-6, multi_sequence=True
     )
 
-    assert jnp.allclose(esn_jit.readout.wout, esn_ref.readout.wout)
+    assert_same_fit(esn_jit, esn_ref, R_ref[:, 20:])
 
 
 def test_multi_seq_jax_jit_static_argnums(lorenz_segments):
@@ -991,19 +999,17 @@ def test_multi_seq_jax_jit_static_argnums(lorenz_segments):
 
     # positional order: model, train_seq, target_seq, spinup, initial_res_state,
     #                   beta, batch_size, multi_sequence
-    # beta (pos 5) must be static: _solve_all_ridge_reg uses eqx.if_array(1) which
-    # attempts to vmap over any array argument, including a traced scalar beta.
     jit_train = jax.jit(
         orc.forecaster.train_RCForecaster,
         static_argnums=(3, 5, 6, 7),  # spinup, beta, batch_size, multi_sequence
     )
 
     esn_jit, _ = jit_train(esn, segs, None, 20, None, 1e-6, None, True)
-    esn_ref, _ = orc.forecaster.train_RCForecaster(
+    esn_ref, R_ref = orc.forecaster.train_RCForecaster(
         esn, segs, spinup=20, beta=1e-6, multi_sequence=True
     )
 
-    assert jnp.allclose(esn_jit.readout.wout, esn_ref.readout.wout)
+    assert_same_fit(esn_jit, esn_ref, R_ref[:, 20:])
 
 
 def test_multi_seq_cesn_jit_compatible(lorenz_segments):
@@ -1025,17 +1031,17 @@ def test_multi_seq_cesn_jit_compatible(lorenz_segments):
             model, train_seq, spinup=10, beta=1e-6, multi_sequence=True, ts=ts
         )
 
-    cesn_ref, _ = train_fn(cesn, segs, ts_batch)
+    cesn_ref, R_ref = train_fn(cesn, segs, ts_batch)
 
     # XLA may reorder floating-point ops under JIT, causing small numerical
     # differences vs eager mode even with a deterministic solver.
     tol = 1e-4
 
     cesn_jit, _ = jax.jit(train_fn)(cesn, segs, ts_batch)
-    assert jnp.allclose(cesn_jit.readout.wout, cesn_ref.readout.wout, atol=tol)
+    assert_same_fit(cesn_jit, cesn_ref, R_ref[:, 10:], rtol=tol)
 
     cesn_fjit, _ = eqx.filter_jit(train_fn)(cesn, segs, ts_batch)
-    assert jnp.allclose(cesn_fjit.readout.wout, cesn_ref.readout.wout, atol=tol)
+    assert_same_fit(cesn_fjit, cesn_ref, R_ref[:, 10:], rtol=tol)
 
 
 ##################### GRU FORECAST SMOKE TEST #####################

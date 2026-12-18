@@ -374,6 +374,36 @@ trained_model, res_states = train_RCForecaster(
 )
 ```
 
+### Training at Scale: Streaming Solves
+
+`train_RCForecaster` and `train_RCController` store every reservoir state before
+solving the ridge regression, so their memory grows with the length of the training
+data. For long datasets or many large parallel reservoirs, use the streaming trainers
+instead. They add the states to the sums `RᵀR` and `RᵀY` one block of time steps at a
+time, discard the block and solve once at the end.
+
+```python
+from orc.forecaster import train_RCForecaster_streaming
+
+model, final_state = train_RCForecaster_streaming(
+    model, train_seq, spinup=100, beta=1e-7, block_size=1000
+)
+U_pred = model.forecast(fcast_len=1000, res_state=final_state)
+```
+
+- `train_RCForecaster_streaming` and `train_RCController_streaming` return the
+  **final reservoir state** instead of the whole state sequence.
+- `accumulate_RCForecaster` and `accumulate_RCController`, with
+  `orc.utils.regressions.fit_readout_from_stats`, train segment by segment on data that
+  doesn't fit on the device.
+- Continuous-time models (`CESNForecaster`, `CRCForecasterBase`) aren't supported yet.
+
+For small problems the standard trainers remain the default: they return every state
+and are cheaper to differentiate through. See the
+[streaming training example](../examples/streaming.ipynb) for a full walkthrough,
+including memory estimates, training from a NumPy memmap and combining sums across
+trajectories.
+
 ## Model Methods
 
 All models inherit standard methods from the base classes `RCForecasterBase` and `CRCForecasterBase`:
@@ -449,6 +479,7 @@ The unified `train_RCForecaster` function delegates shape handling to the readou
 - Use `jnp.float64` for numerical precision (default)
 - Enable `use_sparse_eigs=True` for large reservoirs (default)
 - Use `batch_size` parameter for memory-constrained training with parallel reservoirs
+- Use `train_RCForecaster_streaming` / `train_RCController_streaming` when the reservoir state sequence does not fit in memory
 - Consider `chunks > 1` for high-dimensional systems to reduce the required reservoir size
 
 For detailed API documentation, see the [Forecaster API Reference](../api/forecaster.md).

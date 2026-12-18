@@ -43,6 +43,16 @@ The `orc.forecaster` subpackage provides reservoir computing models for time ser
       show_root_heading: true
       show_source: true
 
+::: orc.forecaster.train.train_RCForecaster_streaming
+    options:
+      show_root_heading: true
+      show_source: true
+
+::: orc.forecaster.train.accumulate_RCForecaster
+    options:
+      show_root_heading: true
+      show_source: true
+
 ::: orc.forecaster.train.train_ESNForecaster
     options:
       show_root_heading: true

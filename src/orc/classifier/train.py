@@ -2,7 +2,6 @@
 
 from typing import TypeVar
 
-import equinox as eqx
 import jax
 import jax.numpy as jnp
 from jaxtyping import Array
@@ -10,9 +9,7 @@ from jaxtyping import Array
 from orc.classifier.base import RCClassifierBase
 from orc.classifier.models import ESNClassifier
 from orc.utils.regressions import (
-    _solve_all_ridge_reg,
-    _solve_all_ridge_reg_batched,
-    ridge_regression,
+    fit_readout,
 )
 
 VariableRCClassifier = TypeVar(name="VariableRCClassifier", bound=RCClassifierBase)
@@ -87,29 +84,7 @@ def train_RCClassifier(
     feature_train = model.readout.prepare_train(feature_matrix)
     train_target = model.readout.prepare_target(one_hot_targets)
 
-    if model.readout.chunks > 0:
-        if batch_size is None:
-            cmat = _solve_all_ridge_reg(
-                feature_train,
-                train_target,
-                beta,
-            )
-        else:
-            cmat = _solve_all_ridge_reg_batched(
-                feature_train,
-                train_target,
-                beta,
-                batch_size,
-            )
-    else:
-        cmat = ridge_regression(
-            feature_train,
-            train_target,
-            beta,
-        )
-
-    new_readout = model.readout.set_wout(cmat)
-    model = eqx.tree_at(lambda m: m.readout, model, new_readout)
+    model = fit_readout(model, feature_train, train_target, beta, batch_size)
 
     return model
 
