@@ -435,7 +435,7 @@ def test_multi_seq_controller_n1_explicit_target(lorenz_controller_segments):
 
 def test_multi_seq_controller_equiv_manual_concat(lorenz_controller_segments):
     """Multi-sequence controller training matches per-trajectory training."""
-    from orc.utils.regressions import _solve_all_ridge_reg
+    from orc.utils.regressions import ridge_regression
 
     state_segs, control_segs = lorenz_controller_segments
     spinup = 20
@@ -456,10 +456,13 @@ def test_multi_seq_controller_equiv_manual_concat(lorenz_controller_segments):
         res_parts.append(ctrl.readout.prepare_train(res)[spinup:])
         target_parts.append(ctrl.readout.prepare_target(target)[spinup:])
 
-    cmat = _solve_all_ridge_reg(
-        jnp.concatenate(res_parts, axis=0),
-        jnp.concatenate(target_parts, axis=0),
-        beta,
+    feats = jnp.concatenate(res_parts, axis=0)
+    targets = jnp.concatenate(target_parts, axis=0)
+    cmat = jnp.stack(
+        [
+            ridge_regression(feats[:, c], targets[:, c], beta)
+            for c in range(feats.shape[1])
+        ]
     )
 
     assert jnp.allclose(cmat, ctrl_multi.readout.wout, atol=1e-2)

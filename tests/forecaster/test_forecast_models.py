@@ -812,7 +812,7 @@ def test_multi_seq_n1_explicit_target(lorenz_segments):
 
 def test_multi_seq_equiv_manual_concat(lorenz_segments):
     """Multi-sequence ESN training matches per-trajectory training."""
-    from orc.utils.regressions import _solve_all_ridge_reg
+    from orc.utils.regressions import ridge_regression
 
     segs = lorenz_segments  # (3, 300, 3)
     spinup = 20
@@ -833,10 +833,13 @@ def test_multi_seq_equiv_manual_concat(lorenz_segments):
         res_parts.append(esn.readout.prepare_train(res)[spinup:])
         target_parts.append(esn.readout.prepare_target(target)[spinup:])
 
-    cmat = _solve_all_ridge_reg(
-        jnp.concatenate(res_parts, axis=0),
-        jnp.concatenate(target_parts, axis=0),
-        beta,
+    feats = jnp.concatenate(res_parts, axis=0)
+    targets = jnp.concatenate(target_parts, axis=0)
+    cmat = jnp.stack(
+        [
+            ridge_regression(feats[:, c], targets[:, c], beta)
+            for c in range(feats.shape[1])
+        ]
     )
 
     assert jnp.allclose(esn_multi.readout.wout, cmat, atol=1e-2)
@@ -879,7 +882,7 @@ def test_multi_seq_par_esn_n1_matches_single(lorenz_segments):
 
 def test_multi_seq_par_esn_equiv_manual_concat(lorenz_segments):
     """Multi-sequence parallel ESN training matches per-trajectory training."""
-    from orc.utils.regressions import _solve_all_ridge_reg
+    from orc.utils.regressions import ridge_regression
 
     segs = lorenz_segments
     chunks = 3
@@ -901,10 +904,13 @@ def test_multi_seq_par_esn_equiv_manual_concat(lorenz_segments):
         res_parts.append(esn.readout.prepare_train(res)[spinup:])
         target_parts.append(esn.readout.prepare_target(target)[spinup:])
 
-    cmat = _solve_all_ridge_reg(
-        jnp.concatenate(res_parts, axis=0),
-        jnp.concatenate(target_parts, axis=0),
-        beta,
+    feats = jnp.concatenate(res_parts, axis=0)
+    targets = jnp.concatenate(target_parts, axis=0)
+    cmat = jnp.stack(
+        [
+            ridge_regression(feats[:, c], targets[:, c], beta)
+            for c in range(feats.shape[1])
+        ]
     )
 
     assert jnp.allclose(esn_multi.readout.wout, cmat)
@@ -991,8 +997,6 @@ def test_multi_seq_jax_jit_static_argnums(lorenz_segments):
 
     # positional order: model, train_seq, target_seq, spinup, initial_res_state,
     #                   beta, batch_size, multi_sequence
-    # beta (pos 5) must be static: _solve_all_ridge_reg uses eqx.if_array(1) which
-    # attempts to vmap over any array argument, including a traced scalar beta.
     jit_train = jax.jit(
         orc.forecaster.train_RCForecaster,
         static_argnums=(3, 5, 6, 7),  # spinup, beta, batch_size, multi_sequence

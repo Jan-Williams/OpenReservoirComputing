@@ -8,7 +8,6 @@ jax.config.update("jax_enable_x64", True)
 
 from orc.utils.regressions import (
     RidgeStats,
-    _solve_all_ridge_reg,
     init_ridge_stats,
     ridge_regression,
     solve_ridge_stats,
@@ -85,7 +84,9 @@ def test_solve_matches_parallel_ridge(parallel_data):
     beta = 1e-4
     stats = update_ridge_stats(init_ridge_stats(5, 20, 3), feats, targets)
     cmat = solve_ridge_stats(stats, beta)
-    ref = _solve_all_ridge_reg(feats, targets, beta)
+    ref = jnp.stack(
+        [ridge_regression(feats[:, c], targets[:, c], beta) for c in range(5)]
+    )
     assert cmat.shape == (5, 3, 20)
     assert jnp.allclose(cmat, ref, rtol=1e-8, atol=1e-10)
 
@@ -116,7 +117,9 @@ def test_float32(parallel_data):
     )
     cmat = solve_ridge_stats(stats, 1e-3)
     assert cmat.dtype == jnp.float32
-    ref = _solve_all_ridge_reg(feats, targets, 1e-3)
+    ref = jnp.stack(
+        [ridge_regression(feats[:, c], targets[:, c], 1e-3) for c in range(5)]
+    )
     assert jnp.allclose(cmat, ref, rtol=1e-3, atol=1e-4)
 
 

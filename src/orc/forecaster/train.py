@@ -11,10 +11,8 @@ from orc.forecaster.base import CRCForecasterBase, RCForecasterBase
 from orc.forecaster.models import CESNForecaster, EnsembleESNForecaster, ESNForecaster
 from orc.utils.regressions import (
     RidgeStats,
-    _solve_all_ridge_reg,
-    _solve_all_ridge_reg_batched,
+    fit_readout,
     fit_readout_from_stats,
-    ridge_regression,
 )
 from orc.utils.streaming import _check_block_args, _stream_ridge_stats
 
@@ -153,18 +151,7 @@ def train_RCForecaster(
         res_seq_train = res_seq_train[spinup:]
         train_target = train_target[spinup:]
 
-    if model.readout.chunks > 0:
-        if batch_size is None:
-            cmat = _solve_all_ridge_reg(res_seq_train, train_target, beta)
-        else:
-            cmat = _solve_all_ridge_reg_batched(
-                res_seq_train, train_target, beta, batch_size
-            )
-    else:
-        cmat = ridge_regression(res_seq_train, train_target, beta)
-
-    new_readout = model.readout.set_wout(cmat)
-    model = eqx.tree_at(lambda m: m.readout, model, new_readout)
+    model = fit_readout(model, res_seq_train, train_target, beta, batch_size)
 
     return model, tot_res_seq
 

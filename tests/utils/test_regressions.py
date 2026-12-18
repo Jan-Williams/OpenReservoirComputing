@@ -5,9 +5,10 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from orc.utils.regressions import (
-    _solve_all_ridge_reg,
-    _solve_all_ridge_reg_batched,
+    init_ridge_stats,
     ridge_regression,
+    solve_ridge_stats,
+    update_ridge_stats,
 )
 
 ATOL = 1e-5
@@ -107,28 +108,34 @@ def test_ridge_regression_dtypes(single_regression_data):
     assert cmat_f64.dtype == jnp.float64
 
 
-def test_solve_all_ridge_reg_basic(parallel_regression_data):
-    """Test basic parallel ridge regression functionality."""
+def _solve_parallel(res_seq, target_seq, beta, batch_size=None):
+    """Solve one ridge regression per chunk via accumulated statistics."""
+    stats = init_ridge_stats(res_seq.shape[1], res_seq.shape[2], target_seq.shape[2])
+    stats = update_ridge_stats(stats, res_seq, target_seq)
+    return solve_ridge_stats(stats, beta, batch_size)
+
+
+def test_parallel_matches_per_chunk(parallel_regression_data):
+    """Parallel solve matches an independent ridge regression per chunk."""
     res_seq, target_seq, _ = parallel_regression_data
     beta = 1e-6
 
-    cmat_all = _solve_all_ridge_reg(res_seq, target_seq, beta)
+    cmat_all = _solve_parallel(res_seq, target_seq, beta)
 
     chunks, out_dim, res_dim = res_seq.shape[1], target_seq.shape[2], res_seq.shape[2]
-    expected_shape = (chunks, out_dim, res_dim)
-    assert cmat_all.shape == expected_shape
+    assert cmat_all.shape == (chunks, out_dim, res_dim)
 
     for i in range(chunks):
         cmat_single = ridge_regression(res_seq[:, i, :], target_seq[:, i, :], beta)
         assert jnp.allclose(cmat_all[i], cmat_single, atol=ATOL)
 
 
-def test_solve_all_ridge_reg_accuracy(parallel_regression_data):
+def test_parallel_accuracy(parallel_regression_data):
     """Test reconstruction accuracy of parallel ridge regression."""
     res_seq, target_seq, _ = parallel_regression_data
     beta = 1e-6
 
-    cmat_all = _solve_all_ridge_reg(res_seq, target_seq, beta)
+    cmat_all = _solve_parallel(res_seq, target_seq, beta)
 
     for i in range(res_seq.shape[1]):
         reconstructed = res_seq[:, i, :] @ cmat_all[i].T
@@ -136,63 +143,14 @@ def test_solve_all_ridge_reg_accuracy(parallel_regression_data):
         assert reconstruction_error < 1e-3
 
 
-def test_batched_vs_unbatched_consistency(parallel_regression_data):
-    """Test that batched and unbatched versions give identical results."""
-    res_seq, target_seq, _ = parallel_regression_data
-    beta = 1e-5
-    chunks = res_seq.shape[1]
-
-    cmat_unbatched = _solve_all_ridge_reg(res_seq, target_seq, beta)
-
-    batch_sizes = [1, 3, 5, chunks // 2, chunks]
-
-    for batch_size in batch_sizes:
-        cmat_batched = _solve_all_ridge_reg_batched(
-            res_seq, target_seq, beta, batch_size
-        )
-
-        assert jnp.allclose(cmat_batched, cmat_unbatched, atol=ATOL), (
-            f"Batched (batch_size={batch_size}) and unbatched results differ"
-        )
-
-
-def test_batched_large_batch_size(parallel_regression_data):
-    """Test that batch_size >= chunks delegates to unbatched version."""
-    res_seq, target_seq, _ = parallel_regression_data
-    beta = 1e-5
-    chunks = res_seq.shape[1]
-
-    cmat_unbatched = _solve_all_ridge_reg(res_seq, target_seq, beta)
-
-    for batch_size in [chunks, chunks + 5, chunks * 2]:
-        cmat_batched = _solve_all_ridge_reg_batched(
-            res_seq, target_seq, beta, batch_size
-        )
-
-        assert jnp.allclose(cmat_batched, cmat_unbatched, atol=ATOL)
-
-
-def test_batched_single_batch(parallel_regression_data):
-    """Test batched version with batch_size=1."""
+@pytest.mark.parametrize("batch_size", [1, 3, 5, 10, 15, 20])
+def test_batch_size_independent(parallel_regression_data, batch_size):
+    """Batch sizes below, dividing, equal to and above chunks give one answer."""
     res_seq, target_seq, _ = parallel_regression_data
     beta = 1e-5
 
-    cmat_batched = _solve_all_ridge_reg_batched(res_seq, target_seq, beta, batch_size=1)
-
-    for i in range(res_seq.shape[1]):
-        cmat_single = ridge_regression(res_seq[:, i, :], target_seq[:, i, :], beta)
-        assert jnp.allclose(cmat_batched[i], cmat_single, atol=ATOL)
-
-
-def test_batched_prime_batch_size(parallel_regression_data):
-    """Test batched version with batch size that doesn't divide evenly."""
-    res_seq, target_seq, _ = parallel_regression_data
-    beta = 1e-5
-
-    batch_size = 3
-
-    cmat_unbatched = _solve_all_ridge_reg(res_seq, target_seq, beta)
-    cmat_batched = _solve_all_ridge_reg_batched(res_seq, target_seq, beta, batch_size)
+    cmat_unbatched = _solve_parallel(res_seq, target_seq, beta)
+    cmat_batched = _solve_parallel(res_seq, target_seq, beta, batch_size)
 
     assert jnp.allclose(cmat_batched, cmat_unbatched, atol=ATOL)
 

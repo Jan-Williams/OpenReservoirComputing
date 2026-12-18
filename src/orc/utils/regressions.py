@@ -3,6 +3,7 @@
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+from jax.typing import DTypeLike
 from jaxtyping import Array
 
 
@@ -23,57 +24,13 @@ def ridge_regression(res_seq: Array, target_seq: Array, beta: float = 1e-7):
     Array
         Solution to ridge regression s.t. cmat @ res_seq = target_seq.
     """
-    lhs = res_seq.T @ res_seq + beta * jnp.eye(res_seq.shape[1], dtype=res_seq.dtype)
-    rhs = res_seq.T @ target_seq
-    cmat = jax.scipy.linalg.solve(lhs, rhs, assume_a="sym").T
-    return cmat
+    dtype = jnp.result_type(res_seq, target_seq)
+    stats = init_ridge_stats(1, res_seq.shape[-1], target_seq.shape[-1], dtype)
+    stats = update_ridge_stats(stats, res_seq[:, None, :], target_seq[:, None, :])
+    return solve_ridge_stats(stats, beta)[0]
 
 
-_solve_all_ridge_reg = eqx.filter_vmap(ridge_regression, in_axes=eqx.if_array(1))
-
-
-def _solve_all_ridge_reg_batched(
-    res_seq_train: Array, target_seq: Array, beta: float, batch_size: int
-) -> Array:
-    """Solve ridge regression for all parallel reservoirs using batched vmap.
-
-    This function processes the parallel reservoirs in batches to reduce memory
-    usage for large numbers of parallel reservoirs.
-
-    Parameters
-    ----------
-    res_seq_train : Array
-        Training reservoir states, shape=(seq_len, chunks, res_dim).
-    target_seq : Array
-        Target sequence, shape=(seq_len, chunks, out_dim).
-    beta : float
-        Tikhonov regularization parameter.
-    batch_size : int
-        Number of parallel reservoirs to process in each batch.
-
-    Returns
-    -------
-    Array
-        Ridge regression solution for all chunks, shape=(chunks, out_dim, res_dim).
-    """
-    chunks = res_seq_train.shape[1]
-
-    if batch_size >= chunks:
-        return _solve_all_ridge_reg(res_seq_train, target_seq, beta)
-
-    results = []
-    for i in range(0, chunks, batch_size):
-        end_idx = min(i + batch_size, chunks)
-        batch_res = res_seq_train[:, i:end_idx, :]
-        batch_target = target_seq[:, i:end_idx, :]
-
-        batch_result = _solve_all_ridge_reg(batch_res, batch_target, beta)
-        results.append(batch_result)
-
-    return jnp.concatenate(results, axis=0)
-
-
-################## STREAMING (SUFFICIENT-STATISTICS) RIDGE REGRESSION ##################
+############### RIDGE REGRESSION VIA SUFFICIENT STATISTICS (RᵀR, RᵀY) ###############
 
 
 class RidgeStats(eqx.Module):
@@ -101,7 +58,7 @@ class RidgeStats(eqx.Module):
 
 
 def init_ridge_stats(
-    chunks: int, feat_dim: int, out_dim: int, dtype: type = jnp.float64
+    chunks: int, feat_dim: int, out_dim: int, dtype: DTypeLike = jnp.float64
 ) -> RidgeStats:
     """Create zero-initialized ridge regression statistics.
 
@@ -114,7 +71,7 @@ def init_ridge_stats(
         Dimension of the features (e.g. reservoir dimension).
     out_dim : int
         Dimension of the targets, per chunk.
-    dtype : type
+    dtype : DTypeLike
         Data type of the accumulators.
 
     Returns
@@ -166,7 +123,8 @@ def solve_ridge_stats(
 ) -> Array:
     """Solve the ridge regression described by accumulated statistics.
 
-    Solves ``(RᵀR + βI) Cᵀ = RᵀY`` for every chunk with a Cholesky factorization.
+    Solves ``(RᵀR + βI) Cᵀ = RᵀY`` for every chunk with a Cholesky factorization
+    (``RᵀR + βI`` is symmetric positive definite for ``beta > 0``).
 
     Parameters
     ----------
@@ -185,13 +143,12 @@ def solve_ridge_stats(
         Readout matrices, (shape=(chunks, out_dim, feat_dim)), s.t.
         ``cmat[c] @ r ≈ y`` for chunk ``c``.
     """
-    feat_dim = stats.rtr.shape[-1]
-    eye = jnp.eye(feat_dim, dtype=stats.rtr.dtype)
+    eye = jnp.eye(stats.rtr.shape[-1], dtype=stats.rtr.dtype)
 
     def one(mats):
         rtr, rty = mats
-        factor = jax.scipy.linalg.cho_factor(rtr + beta * eye)
-        return jax.scipy.linalg.cho_solve(factor, rty).T
+        # assume_a="pos" selects Cholesky and reuses the factorization for gradients.
+        return jax.scipy.linalg.solve(rtr + beta * eye, rty, assume_a="pos").T
 
     return jax.lax.map(one, (stats.rtr, stats.rty), batch_size=batch_size)
 
@@ -228,3 +185,43 @@ def fit_readout_from_stats(
         cmat = cmat[0]
     new_readout = model.readout.set_wout(cmat)  # ty: ignore[unresolved-attribute]
     return eqx.tree_at(lambda m: m.readout, model, new_readout)
+
+
+def fit_readout(
+    model: eqx.Module,
+    feats: Array,
+    targets: Array,
+    beta: float = 8e-8,
+    batch_size: int | None = None,
+):
+    """Fit a model's readout by ridge regression on prepared features.
+
+    Parameters
+    ----------
+    model : eqx.Module
+        Model with a ``readout`` attribute implementing ``set_wout``.
+    feats : Array
+        Features from ``readout.prepare_train``, (shape=(n_samples, chunks,
+        feat_dim)), or (shape=(n_samples, feat_dim)) when ``readout.chunks == 0``.
+    targets : Array
+        Targets from ``readout.prepare_target``, with the same leading axes.
+    beta : float
+        Tikhonov regularization parameter.
+    batch_size : int, optional
+        Number of chunks solved at once, see ``solve_ridge_stats``.
+
+    Returns
+    -------
+    eqx.Module
+        Model with updated readout weights.
+    """
+    if model.readout.chunks == 0:  # ty: ignore[unresolved-attribute]
+        feats, targets = feats[..., None, :], targets[..., None, :]
+    stats = init_ridge_stats(
+        chunks=feats.shape[-2],
+        feat_dim=feats.shape[-1],
+        out_dim=targets.shape[-1],
+        dtype=jnp.result_type(feats, targets),
+    )
+    stats = update_ridge_stats(stats, feats, targets)
+    return fit_readout_from_stats(model, stats, beta, batch_size)
